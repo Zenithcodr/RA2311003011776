@@ -9,8 +9,16 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 3000,
+    strictPort: true,
     fs: {
       allow: [path.resolve(rootDirectory, '..')],
+    },
+    proxy: {
+      '/evaluation-service': {
+        target: 'http://20.207.122.201',
+        changeOrigin: true,
+        secure: false,
+      },
     },
   },
   resolve: {
@@ -20,5 +28,6 @@ export default defineConfig({
   },
   preview: {
     port: 3000,
+    strictPort: true,
   },
 });

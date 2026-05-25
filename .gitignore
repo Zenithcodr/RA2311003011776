@@ -8,3 +8,7 @@ coverage/
 .DS_Store
 *.log
 *.tsbuildinfo
+.postman/ 
+postman/ 
+.env 
+.env.local 

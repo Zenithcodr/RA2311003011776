@@ -25,9 +25,11 @@ import {
   Typography,
 } from '@mui/material';
 import { authenticateWithService, fetchNotifications, registerWithService, type NotificationApiItem } from './lib/api';
-import { API_BASE_URL } from './lib/config';
-import { clearAccessToken, loadAccessToken, saveAccessToken } from './lib/session';
+import { clearAccessToken, saveAccessToken } from './lib/session';
 import { Log, hydrateLoggerAccessToken, setLoggerAccessToken, setLoggerConfig } from './lib/logger';
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://20.207.122.201/evaluation-service';
+const ENV_ACCESS_TOKEN = import.meta.env.VITE_ACCESS_TOKEN || '';
 
 type NotificationTypeFilter = 'All' | 'Placement' | 'Result' | 'Event';
 type ViewMode = 'all' | 'priority';
@@ -79,7 +81,10 @@ export default function App() {
   });
   const [clientID, setClientID] = useState('');
   const [clientSecret, setClientSecret] = useState('');
-  const [accessToken, setAccessToken] = useState(() => loadAccessToken());
+  const [accessToken, setAccessToken] = useState<string>(() => {
+    return window.localStorage.getItem('access_token') || ENV_ACCESS_TOKEN;
+  });
+  const showAuthPanel = !accessToken;
   const [message, setMessage] = useState('Register once, authenticate, then load notifications.');
   const [loadingAction, setLoadingAction] = useState<'register' | 'auth' | 'notifications' | 'priority' | null>(null);
   const [notificationFilter, setNotificationFilter] = useState<NotificationTypeFilter>('All');
@@ -90,13 +95,15 @@ export default function App() {
 
   useEffect(() => {
     hydrateLoggerAccessToken();
+  }, []);
+
+  useEffect(() => {
     setLoggerConfig({ accessToken: accessToken || undefined, baseUrl: API_BASE_URL });
 
     if (accessToken) {
       setLoggerAccessToken(accessToken);
+      void Log('frontend', 'info', 'page', 'Notification dashboard loaded').catch(() => undefined);
     }
-
-    void Log('frontend', 'info', 'page', 'Notification dashboard loaded').catch(() => undefined);
   }, [accessToken]);
 
   const sortedNotifications = useMemo(() => [...notifications].sort(compareNotifications), [notifications]);
@@ -114,8 +121,8 @@ export default function App() {
   const topNotifications = useMemo(() => sortedNotifications.slice(0, priorityTopN), [priorityTopN, sortedNotifications]);
   const stage1Output = useMemo(() => sortedNotifications.slice(0, 10), [sortedNotifications]);
 
-  const loadProtectedNotifications = async (mode: ViewMode = viewMode) => {
-    const token = accessToken || loadAccessToken();
+  const loadProtectedNotifications = async (mode: ViewMode = viewMode, tokenOverride?: string) => {
+    const token = tokenOverride || accessToken;
 
     if (!token) {
       setMessage('Authenticate first so the protected notifications endpoint can be called.');
@@ -145,9 +152,14 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!accessToken) {
+      setMessage('Authenticate first so the protected notifications endpoint can be called.');
+      return;
+    }
+
     void loadProtectedNotifications(viewMode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [notificationFilter, limit, page, priorityTopN, viewMode]);
+  }, [accessToken, notificationFilter, limit, page, priorityTopN, viewMode]);
 
   const registerHandler = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -181,8 +193,10 @@ export default function App() {
       const response = await authenticateWithService(authentication);
       setAccessToken(response.access_token);
       saveAccessToken(response.access_token);
+      window.localStorage.setItem('access_token', response.access_token);
       setLoggerAccessToken(response.access_token);
       setMessage('Access token retrieved successfully.');
+      void loadProtectedNotifications(viewMode, response.access_token);
       void Log('frontend', 'info', 'auth', 'Authentication succeeded').catch(() => undefined);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Authentication failed';
@@ -205,6 +219,7 @@ export default function App() {
 
   const clearSession = () => {
     clearAccessToken();
+    window.localStorage.removeItem('access_token');
     setAccessToken('');
     setClientID('');
     setClientSecret('');
@@ -241,53 +256,167 @@ export default function App() {
         <Stack spacing={3}>
           <Alert severity="info">{message}</Alert>
 
-          <Box sx={{ display: 'grid', gap: 3, gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 0.42fr) minmax(0, 0.58fr)' } }}>
+          <Box
+            sx={{
+              display: 'grid',
+              gap: 3,
+              gridTemplateColumns: {
+                xs: '1fr',
+                lg: showAuthPanel ? 'minmax(0, 0.42fr) minmax(0, 0.58fr)' : '1fr',
+              },
+            }}
+          >
+            {showAuthPanel ? (
+              <Box>
+                <Stack spacing={3}>
+                  <Card>
+                    <CardContent>
+                      <Typography variant="h6" gutterBottom>Registration</Typography>
+                      <Box component="form" onSubmit={registerHandler} sx={{ display: 'grid', gap: 2 }}>
+                        <TextField label="Email" value={registration.email} onChange={(event) => setRegistration({ ...registration, email: event.target.value })} fullWidth />
+                        <TextField label="Name" value={registration.name} onChange={(event) => setRegistration({ ...registration, name: event.target.value })} fullWidth />
+                        <TextField label="Mobile number" value={registration.mobileNo} onChange={(event) => setRegistration({ ...registration, mobileNo: event.target.value })} fullWidth />
+                        <TextField label="GitHub username" value={registration.githubUsername} onChange={(event) => setRegistration({ ...registration, githubUsername: event.target.value })} fullWidth />
+                        <TextField label="Roll number" value={registration.rollNo} onChange={(event) => setRegistration({ ...registration, rollNo: event.target.value })} fullWidth />
+                        <TextField label="Access code" value={registration.accessCode} onChange={(event) => setRegistration({ ...registration, accessCode: event.target.value })} fullWidth />
+                        <Button type="submit" variant="contained" disabled={loadingAction === 'register'}>
+                          {loadingAction === 'register' ? 'Registering...' : 'Register'}
+                        </Button>
+                      </Box>
+                      <Stack spacing={1.5} sx={{ mt: 2 }}>
+                        <Typography variant="body2" color="text.secondary">clientID</Typography>
+                        <Typography sx={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{clientID || 'Save it after registration'}</Typography>
+                        <Typography variant="body2" color="text.secondary">clientSecret</Typography>
+                        <Typography sx={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{clientSecret || 'Save it after registration'}</Typography>
+                      </Stack>
+                    </CardContent>
+                  </Card>
+
+                  <Card>
+                    <CardContent>
+                      <Typography variant="h6" gutterBottom>Authentication</Typography>
+                      <Box component="form" onSubmit={authHandler} sx={{ display: 'grid', gap: 2 }}>
+                        <TextField label="Email" value={authentication.email} onChange={(event) => setAuthentication({ ...authentication, email: event.target.value })} fullWidth />
+                        <TextField label="Name" value={authentication.name} onChange={(event) => setAuthentication({ ...authentication, name: event.target.value })} fullWidth />
+                        <TextField label="Roll number" value={authentication.rollNo} onChange={(event) => setAuthentication({ ...authentication, rollNo: event.target.value })} fullWidth />
+                        <TextField label="Access code" value={authentication.accessCode} onChange={(event) => setAuthentication({ ...authentication, accessCode: event.target.value })} fullWidth />
+                        <TextField label="Client ID" value={authentication.clientID} onChange={(event) => setAuthentication({ ...authentication, clientID: event.target.value })} fullWidth />
+                        <TextField label="Client Secret" value={authentication.clientSecret} onChange={(event) => setAuthentication({ ...authentication, clientSecret: event.target.value })} fullWidth />
+                        <Button type="submit" variant="contained" disabled={loadingAction === 'auth'}>
+                          {loadingAction === 'auth' ? 'Authenticating...' : 'Get token'}
+                        </Button>
+                      </Box>
+                      <Stack spacing={1.5} sx={{ mt: 2 }}>
+                        <Typography variant="body2" color="text.secondary">access_token</Typography>
+                        <Typography sx={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{accessToken || 'Set VITE_ACCESS_TOKEN or authenticate first'}</Typography>
+                        <Button variant="outlined" onClick={clearSession}>Clear session</Button>
+                      </Stack>
+                    </CardContent>
+                  </Card>
+                </Stack>
+              </Box>
+            ) : null}
+
             <Box>
               <Stack spacing={3}>
-                <Card>
-                  <CardContent>
-                    <Typography variant="h6" gutterBottom>Registration</Typography>
-                    <Box component="form" onSubmit={registerHandler} sx={{ display: 'grid', gap: 2 }}>
-                      <TextField label="Email" value={registration.email} onChange={(event) => setRegistration({ ...registration, email: event.target.value })} fullWidth />
-                      <TextField label="Name" value={registration.name} onChange={(event) => setRegistration({ ...registration, name: event.target.value })} fullWidth />
-                      <TextField label="Mobile number" value={registration.mobileNo} onChange={(event) => setRegistration({ ...registration, mobileNo: event.target.value })} fullWidth />
-                      <TextField label="GitHub username" value={registration.githubUsername} onChange={(event) => setRegistration({ ...registration, githubUsername: event.target.value })} fullWidth />
-                      <TextField label="Roll number" value={registration.rollNo} onChange={(event) => setRegistration({ ...registration, rollNo: event.target.value })} fullWidth />
-                      <TextField label="Access code" value={registration.accessCode} onChange={(event) => setRegistration({ ...registration, accessCode: event.target.value })} fullWidth />
-                      <Button type="submit" variant="contained" disabled={loadingAction === 'register'}>
-                        {loadingAction === 'register' ? 'Registering...' : 'Register'}
-                      </Button>
-                    </Box>
-                    <Stack spacing={1.5} sx={{ mt: 2 }}>
-                      <Typography variant="body2" color="text.secondary">clientID</Typography>
-                      <Typography sx={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{clientID || 'Save it after registration'}</Typography>
-                      <Typography variant="body2" color="text.secondary">clientSecret</Typography>
-                      <Typography sx={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{clientSecret || 'Save it after registration'}</Typography>
-                    </Stack>
-                  </CardContent>
-                </Card>
+                {viewMode === 'all' ? (
+                  <Stack spacing={3}>
+                    <Card>
+                      <CardContent>
+                        <Stack direction="row" spacing={2} flexWrap="wrap" alignItems="center" justifyContent="space-between">
+                          <Typography variant="h6">All Notifications</Typography>
+                          <Stack direction="row" spacing={2} flexWrap="wrap">
+                            <FormControl size="small" sx={{ minWidth: 140 }}>
+                              <Select value={notificationFilter} onChange={(event: SelectChangeEvent) => setNotificationFilter(event.target.value as NotificationTypeFilter)}>
+                                {notificationTypes.map((type) => (
+                                  <MenuItem key={type} value={type}>{type}</MenuItem>
+                                ))}
+                              </Select>
+                            </FormControl>
+                            <FormControl size="small" sx={{ minWidth: 120 }}>
+                              <Select value={String(limit)} onChange={(event: SelectChangeEvent) => setLimit(Number(event.target.value))}>
+                                {limitOptions.map((option) => (
+                                  <MenuItem key={option} value={option}>{option}</MenuItem>
+                                ))}
+                              </Select>
+                            </FormControl>
+                          </Stack>
+                        </Stack>
+                      </CardContent>
+                    </Card>
 
-                <Card>
-                  <CardContent>
-                    <Typography variant="h6" gutterBottom>Authentication</Typography>
-                    <Box component="form" onSubmit={authHandler} sx={{ display: 'grid', gap: 2 }}>
-                      <TextField label="Email" value={authentication.email} onChange={(event) => setAuthentication({ ...authentication, email: event.target.value })} fullWidth />
-                      <TextField label="Name" value={authentication.name} onChange={(event) => setAuthentication({ ...authentication, name: event.target.value })} fullWidth />
-                      <TextField label="Roll number" value={authentication.rollNo} onChange={(event) => setAuthentication({ ...authentication, rollNo: event.target.value })} fullWidth />
-                      <TextField label="Access code" value={authentication.accessCode} onChange={(event) => setAuthentication({ ...authentication, accessCode: event.target.value })} fullWidth />
-                      <TextField label="Client ID" value={authentication.clientID} onChange={(event) => setAuthentication({ ...authentication, clientID: event.target.value })} fullWidth />
-                      <TextField label="Client Secret" value={authentication.clientSecret} onChange={(event) => setAuthentication({ ...authentication, clientSecret: event.target.value })} fullWidth />
-                      <Button type="submit" variant="contained" disabled={loadingAction === 'auth'}>
-                        {loadingAction === 'auth' ? 'Authenticating...' : 'Get token'}
-                      </Button>
-                    </Box>
-                    <Stack spacing={1.5} sx={{ mt: 2 }}>
-                      <Typography variant="body2" color="text.secondary">access_token</Typography>
-                      <Typography sx={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{accessToken || 'Set VITE_ACCESS_TOKEN or authenticate first'}</Typography>
-                      <Button variant="outlined" onClick={clearSession}>Clear session</Button>
+                    <Stack spacing={2}>
+                      {currentPageNotifications.map((item) => (
+                        <Card key={item.ID} sx={{ borderLeft: item.Type === 'Placement' ? '4px solid #1f5f8b' : item.Type === 'Result' ? '4px solid #d97b2d' : '4px solid #94a3b8' }}>
+                          <CardContent>
+                            <Stack spacing={1.5}>
+                              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                                <Chip size="small" label={item.Type} />
+                                <Chip size="small" color={item.viewed ? 'default' : 'secondary'} label={item.viewed ? 'Viewed' : 'New'} />
+                              </Stack>
+                              <Typography variant="subtitle1" fontWeight={700}>{item.Message}</Typography>
+                              <Typography variant="body2" color="text.secondary">{item.Timestamp}</Typography>
+                              <Stack direction="row" justifyContent="space-between" alignItems="center">
+                                <Typography variant="caption" color="text.secondary">Priority score: {item.priorityScore}</Typography>
+                                <Button startIcon={<VisibilityRoundedIcon />} variant="outlined" onClick={() => void markViewed(item.ID)}>
+                                  Mark as viewed
+                                </Button>
+                              </Stack>
+                            </Stack>
+                          </CardContent>
+                        </Card>
+                      ))}
                     </Stack>
-                  </CardContent>
-                </Card>
+
+                    <Stack alignItems="center">
+                      <Pagination count={totalFilteredPages} page={page} onChange={(_, nextPage) => setPage(nextPage)} color="primary" />
+                    </Stack>
+                  </Stack>
+                ) : (
+                  <Stack spacing={3}>
+                    <Card>
+                      <CardContent>
+                        <Stack direction="row" spacing={2} flexWrap="wrap" alignItems="center" justifyContent="space-between">
+                          <Typography variant="h6">Priority Inbox</Typography>
+                          <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap">
+                            <NorthRoundedIcon color="primary" />
+                            <FormControl size="small" sx={{ minWidth: 120 }}>
+                              <Select value={String(priorityTopN)} onChange={(event: SelectChangeEvent) => setPriorityTopN(Number(event.target.value))}>
+                                {[5, 10, 15, 20].map((option) => (
+                                  <MenuItem key={option} value={option}>{option}</MenuItem>
+                                ))}
+                              </Select>
+                            </FormControl>
+                          </Stack>
+                        </Stack>
+                      </CardContent>
+                    </Card>
+
+                    <Stack spacing={2}>
+                      {topNotifications.map((item, index) => (
+                        <Card key={item.ID}>
+                          <CardContent>
+                            <Stack spacing={1.5}>
+                              <Stack direction="row" spacing={1} alignItems="center">
+                                <Chip color="primary" size="small" label={`#${index + 1}`} />
+                                <Chip size="small" label={item.Type} />
+                                {!item.viewed ? <Chip color="secondary" size="small" label="Unread" /> : null}
+                              </Stack>
+                              <Typography variant="subtitle1" fontWeight={700}>{item.Message}</Typography>
+                              <Typography variant="body2" color="text.secondary">{item.Timestamp}</Typography>
+                              <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                                <Typography variant="caption" color="text.secondary">Top N priority maintenance keeps only the most important items visible.</Typography>
+                                <Button startIcon={<VisibilityRoundedIcon />} variant="outlined" onClick={() => void markViewed(item.ID)}>
+                                  Mark as viewed
+                                </Button>
+                              </Stack>
+                            </Stack>
+                          </CardContent>
+                        </Card>
+                      ))}
+                    </Stack>
+                  </Stack>
+                )}
 
                 <Card>
                   <CardContent>
@@ -308,107 +437,6 @@ export default function App() {
                   </CardContent>
                 </Card>
               </Stack>
-            </Box>
-
-            <Box>
-              {viewMode === 'all' ? (
-                <Stack spacing={3}>
-                  <Card>
-                    <CardContent>
-                      <Stack direction="row" spacing={2} flexWrap="wrap" alignItems="center" justifyContent="space-between">
-                        <Typography variant="h6">All Notifications</Typography>
-                        <Stack direction="row" spacing={2} flexWrap="wrap">
-                          <FormControl size="small" sx={{ minWidth: 140 }}>
-                            <Select value={notificationFilter} onChange={(event: SelectChangeEvent) => setNotificationFilter(event.target.value as NotificationTypeFilter)}>
-                              {notificationTypes.map((type) => (
-                                <MenuItem key={type} value={type}>{type}</MenuItem>
-                              ))}
-                            </Select>
-                          </FormControl>
-                          <FormControl size="small" sx={{ minWidth: 120 }}>
-                            <Select value={String(limit)} onChange={(event: SelectChangeEvent) => setLimit(Number(event.target.value))}>
-                              {limitOptions.map((option) => (
-                                <MenuItem key={option} value={option}>{option}</MenuItem>
-                              ))}
-                            </Select>
-                          </FormControl>
-                        </Stack>
-                      </Stack>
-                    </CardContent>
-                  </Card>
-
-                  <Stack spacing={2}>
-                    {currentPageNotifications.map((item) => (
-                      <Card key={item.ID} sx={{ borderLeft: item.Type === 'Placement' ? '4px solid #1f5f8b' : item.Type === 'Result' ? '4px solid #d97b2d' : '4px solid #94a3b8' }}>
-                        <CardContent>
-                          <Stack spacing={1.5}>
-                            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
-                              <Chip size="small" label={item.Type} />
-                              <Chip size="small" color={item.viewed ? 'default' : 'secondary'} label={item.viewed ? 'Viewed' : 'New'} />
-                            </Stack>
-                            <Typography variant="subtitle1" fontWeight={700}>{item.Message}</Typography>
-                            <Typography variant="body2" color="text.secondary">{item.Timestamp}</Typography>
-                            <Stack direction="row" justifyContent="space-between" alignItems="center">
-                              <Typography variant="caption" color="text.secondary">Priority score: {item.priorityScore}</Typography>
-                              <Button startIcon={<VisibilityRoundedIcon />} variant="outlined" onClick={() => void markViewed(item.ID)}>
-                                Mark as viewed
-                              </Button>
-                            </Stack>
-                          </Stack>
-                        </CardContent>
-                      </Card>
-                    ))}
-                  </Stack>
-
-                  <Stack alignItems="center">
-                    <Pagination count={totalFilteredPages} page={page} onChange={(_, nextPage) => setPage(nextPage)} color="primary" />
-                  </Stack>
-                </Stack>
-              ) : (
-                <Stack spacing={3}>
-                  <Card>
-                    <CardContent>
-                      <Stack direction="row" spacing={2} flexWrap="wrap" alignItems="center" justifyContent="space-between">
-                        <Typography variant="h6">Priority Inbox</Typography>
-                        <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap">
-                          <NorthRoundedIcon color="primary" />
-                          <FormControl size="small" sx={{ minWidth: 120 }}>
-                            <Select value={String(priorityTopN)} onChange={(event: SelectChangeEvent) => setPriorityTopN(Number(event.target.value))}>
-                              {[5, 10, 15, 20].map((option) => (
-                                <MenuItem key={option} value={option}>{option}</MenuItem>
-                              ))}
-                            </Select>
-                          </FormControl>
-                        </Stack>
-                      </Stack>
-                    </CardContent>
-                  </Card>
-
-                  <Stack spacing={2}>
-                    {topNotifications.map((item, index) => (
-                      <Card key={item.ID}>
-                        <CardContent>
-                          <Stack spacing={1.5}>
-                            <Stack direction="row" spacing={1} alignItems="center">
-                              <Chip color="primary" size="small" label={`#${index + 1}`} />
-                              <Chip size="small" label={item.Type} />
-                              {!item.viewed ? <Chip color="secondary" size="small" label="Unread" /> : null}
-                            </Stack>
-                            <Typography variant="subtitle1" fontWeight={700}>{item.Message}</Typography>
-                            <Typography variant="body2" color="text.secondary">{item.Timestamp}</Typography>
-                            <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
-                              <Typography variant="caption" color="text.secondary">Top N priority maintenance keeps only the most important items visible.</Typography>
-                              <Button startIcon={<VisibilityRoundedIcon />} variant="outlined" onClick={() => void markViewed(item.ID)}>
-                                Mark as viewed
-                              </Button>
-                            </Stack>
-                          </Stack>
-                        </CardContent>
-                      </Card>
-                    ))}
-                  </Stack>
-                </Stack>
-              )}
             </Box>
           </Box>
 
